@@ -707,6 +707,7 @@ export interface UpdateWeekItemFieldParams {
    */
   newValue: string | null;
   updatedBy: string;
+  clientSlug?: string; // narrows the title lookup to one client
   /** Wave 0b §A4: optional observer fired after successful update. */
   auditObserver?: (event: AuditEvent) => void;
   /** Wave 0b §"Wave 0b" #7: write provenance. */
@@ -716,21 +717,19 @@ export interface UpdateWeekItemFieldParams {
 export async function updateWeekItemField(
   params: UpdateWeekItemFieldParams
 ): Promise<MutationResponse<UpdateWeekItemFieldData>> {
-  const { weekOf, weekItemTitle, field, newValue, updatedBy, auditObserver, source } = params;
+  const { weekOf, weekItemTitle, field, newValue, updatedBy, clientSlug, auditObserver, source } = params;
   const db = getRunwayDb();
 
   const fieldResult = validateAndResolveField(field, WEEK_ITEM_FIELDS, WEEK_ITEM_FIELD_TO_COLUMN);
   if (!fieldResult.ok) return fieldResult;
   const { typedField, columnKey } = fieldResult;
 
-  const itemLookup = await resolveWeekItemOrFail(weekOf, weekItemTitle);
+  const itemLookup = await resolveWeekItemOrFail(weekOf, weekItemTitle, clientSlug);
   if (!itemLookup.ok) return itemLookup;
   const item = itemLookup.item;
 
-  // Refs _R1#141: resolveWeekItemOrFail matches on weekOf, which a subtask
-  // never carries, so this branch cannot currently fire. Refuse anyway
-  // rather than rely solely on that absence — belt to the existing braces
-  // at operations-writes-section.ts:441 and operations-writes-week.ts:1073.
+  // A subtask never carries weekOf, so this cannot fire today; refuse anyway
+  // as a guard, matching the subtask checks in the section and delete paths.
   if (item.parentTaskId) {
     return {
       ok: false,
@@ -976,9 +975,10 @@ export async function updateWeekItemField(
 // ── Delete Week Item ────────────────────────────────────
 
 export interface DeleteWeekItemParams {
-  /** Provide either weekOf + weekItemTitle (fuzzy match) or id (direct lookup) */
+  /** Provide either weekOf + weekItemTitle, optionally narrowed by clientSlug, or id */
   weekOf?: string;
   weekItemTitle?: string;
+  clientSlug?: string;
   id?: string;
   updatedBy: string;
 }
@@ -986,7 +986,7 @@ export interface DeleteWeekItemParams {
 export async function deleteWeekItem(
   params: DeleteWeekItemParams
 ): Promise<MutationResponse<{ clientName?: string }>> {
-  const { weekOf, weekItemTitle, id, updatedBy } = params;
+  const { weekOf, weekItemTitle, clientSlug, id, updatedBy } = params;
   const db = getRunwayDb();
 
   let item: typeof weekItems.$inferSelect | undefined;
@@ -1010,7 +1010,7 @@ export async function deleteWeekItem(
       };
     }
   } else if (weekOf && weekItemTitle) {
-    const itemLookup = await resolveWeekItemOrFail(weekOf, weekItemTitle);
+    const itemLookup = await resolveWeekItemOrFail(weekOf, weekItemTitle, clientSlug);
     if (!itemLookup.ok) return itemLookup;
     item = itemLookup.item;
   } else {

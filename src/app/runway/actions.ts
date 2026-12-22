@@ -19,6 +19,7 @@ import {
   linkWeekItemToProject,
 } from "@/lib/runway/operations-writes-week";
 import { getProjectsForClient } from "@/lib/runway/operations-utils";
+import { getClientSlugById } from "@/lib/runway/client-slug";
 import { requireRunwayGate } from "@/lib/runway/require-gate";
 import type {
   ListProjectsForWeekItemResult,
@@ -112,6 +113,8 @@ export async function setWeekItemStatusAction(input: {
   const result = await updateWeekItemField({
     weekOf: row.weekOf,
     weekItemTitle: row.title,
+    // The row's own client, so a same-titled row in another client is no twin.
+    clientSlug: await getClientSlugById(row.clientId),
     field: "status",
     newValue: input.newStatus,
     updatedBy: `runway:dashboard:${editorName}`,
@@ -216,11 +219,13 @@ export async function updateWeekItemFieldsAction(
   // that might mutate it, then thread the in-flight title through subsequent
   // writes so the row keeps resolving even if title changed mid-batch.
   let currentTitle = row.title;
+  const clientSlug = await getClientSlugById(row.clientId);
   for (const field of ordered) {
     const newValue = fields[field] ?? null;
     const result = await updateWeekItemField({
       weekOf: row.weekOf,
       weekItemTitle: currentTitle,
+      clientSlug,
       field,
       newValue,
       updatedBy: input.updatedBy,

@@ -22,6 +22,7 @@ import {
   formatL2NeverRetainerError,
 } from "./operations-utils";
 import type { MutationResponse } from "./mutation-response";
+import { findStatusCategoryPair, undoStatusCategoryPair } from "./operations-writes-undo-pair";
 
 const UNDOABLE_TYPES = ["status-change", "field-change"];
 const MAX_UNDO_SCAN = 50;
@@ -106,6 +107,10 @@ export async function undoLastChange(params: {
         error: "Cannot undo: missing project reference.",
       };
     }
+
+    // A status write that moved the category undoes as one pair.
+    const pair = await findStatusCategoryPair(tx, lastChange);
+    if (pair) return undoStatusCategoryPair(tx, pair, updatedBy, STALE_TARGET_MESSAGE);
 
     // #26 stale-target detection: any newer audit row touching the same
     // {project, field} means our apply would clobber a more recent state.

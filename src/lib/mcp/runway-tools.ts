@@ -60,43 +60,16 @@ import {
 } from "@/lib/runway/section-utils";
 import { postMutationUpdate } from "@/lib/slack/updates-channel";
 import { generateGanttShare } from "@/lib/runway/gantt/share-orchestrator";
-import { withBatchId } from "@/lib/runway/runway-als";
+import { L1_PROJECT_CATEGORIES_ARR } from "@/lib/runway/project-categories";
 
-function textResult(data: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] };
-}
-
-function textMessage(message: string) {
-  return { content: [{ type: "text" as const, text: message }] };
-}
-
-function operationResultMessage(result: { ok: boolean; message?: string; error?: string }) {
-  return textMessage(result.ok ? result.message! : result.error!);
-}
-
-/**
- * Mutation tool response helper — returns the human-readable message AND, when
- * a mutation produced structured data (cascadeDetail, reverseCascadeDetail,
- * auditId, before/after values), a JSON-encoded summary so callers can parse
- * the cascade outcome without scraping prose.
- *
- * Shape on success:
- *   "<message>\n\n<JSON.stringify({ data })>"
- * The JSON block is omitted when data is undefined. Error responses keep the
- * legacy plain-error-text contract. v4 convention (2026-04-21 / PR #86).
- */
-function mutationResult(result: {
-  ok: boolean;
-  message?: string;
-  error?: string;
-  available?: string[];
-  data?: Record<string, unknown>;
-}) {
-  if (!result.ok) return textMessage(result.error!);
-  if (!result.data) return textMessage(result.message!);
-  const payload = { message: result.message, data: result.data };
-  return textResult(payload);
-}
+import {
+  textResult,
+  textMessage,
+  operationResultMessage,
+  mutationResult,
+} from "./runway-tool-results";
+import { registerBatchApplyTool } from "./runway-batch-apply";
+import { registerCreateClientTool } from "./runway-tools-client";
 
 // Tool-boundary value validators are imported from
 // @/lib/runway/operations (which re-exports from operations-utils):
@@ -431,6 +404,10 @@ export function registerRunwayTools(server: McpServer) {
           "canceled",
         ])
         .describe("New status value"),
+      newCategory: z
+        .enum(L1_PROJECT_CATEGORIES_ARR)
+        .optional()
+        .describe("Category to write with the status. Omit on completed or canceled and it follows the status. Pass it to reopen, e.g. in-production plus active."),
       updatedBy: z.string().default("mcp").describe("Person making the update"),
       notes: z.string().optional().describe("Additional context"),
     },
@@ -629,6 +606,7 @@ export function registerRunwayTools(server: McpServer) {
         ])
         .describe("Field to update"),
       newValue: z.string().describe("New value (empty string clears null-able fields)"),
+      clientSlug: z.string().optional().describe("Narrow the title lookup to one client. Needed when two clients share a title that week."),
       updatedBy: z.string().default("mcp").describe("Person making the update"),
     },
     async (params) => {
@@ -668,6 +646,7 @@ export function registerRunwayTools(server: McpServer) {
   server.tool("delete_week_item", "Remove a week item from the calendar", {
     weekOf: z.string().optional().describe("ISO Monday date"),
     weekItemTitle: z.string().optional().describe("Week item title (fuzzy match)"),
+    clientSlug: z.string().optional().describe("Narrow the title lookup to one client"),
     id: z.string().optional().describe("Direct week item ID"),
     updatedBy: z.string().default("mcp").describe("Person making the update"),
   }, async (params) => {
@@ -861,6 +840,7 @@ export function registerRunwayTools(server: McpServer) {
   });
 
   // ── Mutation tools — client ─────────────────────────────
+  registerCreateClientTool(server);
 
   server.tool("update_client_field", "Update a field on a client record", {
     clientSlug: z.string().describe("Client slug"),
@@ -1101,117 +1081,6 @@ export function registerRunwayTools(server: McpServer) {
     },
   );
 
-  // ── Batch apply (dispatch table, sequential) ──────────────────────────
-
-  // Dispatch table: tool name → underlying helper. Calls go through helpers,
-  // so semantic invariants (parentProjectId validators, contract-date
-  // invariant, recompute guard) all run. withBatchId tags audit rows; Slack
-  // updates are suppressed for ops in this batch because helpers do not
-  // post (only the MCP wrapper does, and we bypass it here).
-  type BatchOpHandler = (args: Record<string, unknown>) => Promise<{
-    ok: boolean;
-    message?: string;
-    error?: string;
-    data?: unknown;
-  }>;
-  const BATCH_DISPATCH: Record<string, BatchOpHandler> = {
-    update_project_field: (args) =>
-      updateProjectField(args as unknown as Parameters<typeof updateProjectField>[0]),
-    update_project_status: (args) =>
-      updateProjectStatus(args as unknown as Parameters<typeof updateProjectStatus>[0]),
-    add_project: (args) => addProject(args as unknown as Parameters<typeof addProject>[0]),
-    delete_project: (args) =>
-      deleteProject(args as unknown as Parameters<typeof deleteProject>[0]),
-    create_week_item: (args) =>
-      createWeekItem(args as unknown as Parameters<typeof createWeekItem>[0]),
-    update_week_item: (args) =>
-      updateWeekItemField(args as unknown as Parameters<typeof updateWeekItemField>[0]),
-    delete_week_item: (args) =>
-      deleteWeekItem(args as unknown as Parameters<typeof deleteWeekItem>[0]),
-    override_project_date: (args) =>
-      overrideProjectDate(args as unknown as Parameters<typeof overrideProjectDate>[0]),
-    set_project_parent: (args) =>
-      setProjectParent(args as unknown as Parameters<typeof setProjectParent>[0]),
-  };
-
-  server.tool(
-    "batch_apply",
-    "Apply a sequence of mutation tools under a single batch_id. Audit rows are tagged with the batchId; Slack updates are suppressed for the batch. Ops execute sequentially to preserve audit ordering. Per-op MutationResponses are captured into results[]. haltOnError defaults true (abort on first failure); pass false to run every op regardless of failures. Recursive batch_apply is not allowed.",
-    {
-      batchId: z.string().describe("Unique batch identifier (e.g. 'wrapper-rebalance-2026-04-25')"),
-      updatedBy: z.string().describe("Default updatedBy applied to every op (per-op args.updatedBy overrides)"),
-      ops: z
-        .array(
-          z.object({
-            tool: z.string().describe("Tool name from BATCH_DISPATCH (excludes batch_apply)"),
-            args: z
-              .record(z.string(), z.unknown())
-              .describe("Arguments object for the tool"),
-          }),
-        )
-        .describe("Sequence of operations"),
-      haltOnError: z
-        .boolean()
-        .optional()
-        .default(true)
-        .describe("Abort on first failure (default true)"),
-    },
-    async ({ batchId, updatedBy, ops, haltOnError }) => {
-      const results: Array<{
-        tool: string;
-        ok: boolean;
-        message?: string;
-        error?: string;
-        data?: unknown;
-      }> = [];
-      // #17: scope the batch id to this async chain via AsyncLocalStorage.
-      // Concurrent batch_apply requests on Fluid Compute no longer leak into
-      // each other's audit rows or Slack-suppression checks.
-      await withBatchId(batchId, async () => {
-        for (const op of ops) {
-          const handler = BATCH_DISPATCH[op.tool];
-          if (!handler) {
-            results.push({
-              tool: op.tool,
-              ok: false,
-              error: `Unknown tool '${op.tool}' in batch dispatch.`,
-            });
-            if (haltOnError) break;
-            continue;
-          }
-          const mergedArgs = { updatedBy, ...op.args };
-          let r;
-          try {
-            r = await handler(mergedArgs);
-          } catch (err) {
-            results.push({
-              tool: op.tool,
-              ok: false,
-              error: err instanceof Error ? err.message : String(err),
-            });
-            if (haltOnError) break;
-            continue;
-          }
-          results.push({
-            tool: op.tool,
-            ok: r.ok,
-            message: r.message,
-            error: r.error,
-            data: r.data,
-          });
-          if (!r.ok && haltOnError) break;
-        }
-      });
-      const allOk = results.length > 0 && results.every((r) => r.ok);
-      const failureCount = results.filter((r) => !r.ok).length;
-      const payload = {
-        ok: allOk,
-        message: allOk
-          ? `Batch '${batchId}' applied ${results.length} ops successfully.`
-          : `Batch '${batchId}' completed with ${failureCount} failure(s) across ${results.length} op(s).`,
-        data: { results },
-      };
-      return textResult(payload);
-    },
-  );
+  // Batch apply lives in runway-batch-apply.ts with its dispatch table.
+  registerBatchApplyTool(server);
 }
