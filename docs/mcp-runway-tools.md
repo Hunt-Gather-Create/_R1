@@ -43,7 +43,7 @@ The endpoint speaks the MCP JSON-RPC wire format via `WebStandardStreamableHTTPS
 
 - Projects: [`add_project`](#add_project) · [`delete_project`](#delete_project) · [`update_project_status`](#update_project_status) · [`update_project_field`](#update_project_field)
 - Week items: [`create_week_item`](#create_week_item) · [`update_week_item`](#update_week_item) · [`delete_week_item`](#delete_week_item)
-- Clients: [`update_client_field`](#update_client_field)
+- Clients: [`create_client`](#create_client) · [`update_client_field`](#update_client_field)
 - Pipeline: [`create_pipeline_item`](#create_pipeline_item) · [`update_pipeline_item`](#update_pipeline_item) · [`delete_pipeline_item`](#delete_pipeline_item)
 - Team: [`create_team_member`](#create_team_member) · [`update_team_member`](#update_team_member)
 - Misc: [`add_update`](#add_update) · [`undo_last_change`](#undo_last_change) · [`set_batch_mode`](#set_batch_mode)
@@ -1059,8 +1059,17 @@ Deleted project 'Phase 2 discovery' from Convergix.
 | `clientSlug` | string | yes | Client slug. |
 | `projectName` | string | yes | Project name, fuzzy-matched. |
 | `newStatus` | string | yes | New status value. |
+| `newCategory` | enum | no | One of `active`, `awaiting-client`, `pipeline`, `on-hold`, `completed`, `canceled`. Omitted on `completed` or `canceled`, the category follows the status. Omitted otherwise, the stored category stays. |
 | `updatedBy` | string | no | Default `mcp`. |
 | `notes` | string | no | Additional context logged on the audit row. |
+
+**Cancel, complete, reopen:** one call moves status and category together, in one transaction.
+
+- Cancel: `newStatus: "canceled"`. The category becomes `canceled`.
+- Complete: `newStatus: "completed"`. The category becomes `completed`.
+- Reopen a canceled or completed project: pass both, for example `newStatus: "in-production", newCategory: "active"`. Without `newCategory` the reopen is refused, because the stored category would no longer match.
+
+The new status is checked against the new category as a pair, so a mismatched pair such as `canceled` with `active` is refused and nothing is written. When the category changes, a second audit row is written: `updateType: "field-change"`, metadata `{"field":"category"}`, with the old and new category. Never clear the category to null to get around the check. The batch op takes the same `newCategory`.
 
 **Returns:** JSON-wrapped `{ message, data: UpdateProjectStatusData }`. `data` = `{ clientName, projectName, previousStatus, newStatus, cascadedItems: string[], cascadeDetail: CascadedItemInfo[], auditId? }`. `cascadedItems` is the legacy title-only list; `cascadeDetail` is the v4 per-item trace.
 
@@ -1193,7 +1202,10 @@ Added week item 'Homepage launch' for Convergix on 2026-05-22.
 | `weekItemTitle` | string | yes | Week item title, fuzzy-matched. |
 | `field` | enum | yes | One of `title`, `status`, `date`, `dayOfWeek`, `owner`, `resources`, `notes`, `category`, `startDate`, `endDate`, `blockedBy`. |
 | `newValue` | string | yes | New value. |
+| `clientSlug` | string | no | Narrows the title lookup to one client. An unknown slug is an error. |
 | `updatedBy` | string | no | Default `mcp`. |
+
+**Title collisions:** if more than one week item in that `weekOf` has the same title after normalizing case, spaces and dashes, the write refuses with `Multiple week items titled ...` and changes nothing. Pass `clientSlug` to pick the right client's row. The batch op takes the same `clientSlug`.
 
 **Returns:** JSON-wrapped `{ message, data: UpdateWeekItemFieldData }`. `data` = `{ weekItemTitle, field, previousValue, newValue, clientName?, reverseCascaded, reverseCascadeDetail, auditId? }`.
 
@@ -1246,10 +1258,11 @@ Added week item 'Homepage launch' for Convergix on 2026-05-22.
 |---|---|---|---|
 | `weekOf` | string | no | ISO Monday date. |
 | `weekItemTitle` | string | no | Week item title, fuzzy-matched. |
+| `clientSlug` | string | no | Narrows the title lookup to one client. |
 | `id` | string | no | Direct week item id. |
 | `updatedBy` | string | no | Default `mcp`. |
 
-**Returns:** Plain text success message, or error text with `available[]` when the title can't be resolved.
+**Returns:** Plain text success message, or error text with `available[]` when the title can't be resolved. Two week items with the same title in that week refuse as ambiguous, the same as `update_week_item`; pass `clientSlug` or `id`.
 
 **Example response:**
 
@@ -1262,6 +1275,29 @@ Deleted week item 'Homepage launch'.
 ---
 
 ## Writes: clients
+
+### `create_client`
+
+**Description:** Create a new client. Calls the `createClient` helper, which also backs the batch op.
+
+**Params:**
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes | Client display name. |
+| `slug` | string | yes | Unique slug. Lowercase letters, digits and single hyphens, for example `acme-co`. |
+| `nicknames` | string | no | JSON array of nicknames, for example `["ACME"]`. |
+| `team` | string | no | Team roster, normalized on write. |
+| `contractValue` | string | no | Contract value. |
+| `contractTerm` | string | no | Contract term. |
+| `contractStatus` | string | no | `signed`, `unsigned` or `expired`. |
+| `clientContacts` | string | no | Client-side contacts, JSON. |
+| `updatedBy` | string | no | Default `mcp`. |
+
+**Returns:** JSON-wrapped `{ message, data: { clientName, slug } }`, or error text. A malformed slug returns `Invalid client slug ...`; a slug in use returns `A client with slug ... already exists`. Neither writes anything.
+
+**Notes:** Writes one audit row, `updateType: "new-client"`. Posts to the Slack updates channel only outside a batch. A repeat call with the same slug and `updatedBy` is treated as a duplicate.
+
+---
 
 ### `update_client_field`
 
@@ -1525,7 +1561,7 @@ Reverted last change: Convergix CDS Refresh status → in-production.
 | `ops` | `Array<{ tool, args }>` | yes | Sequence of operations. |
 | `haltOnError` | boolean | no (default `true`) | Abort on first failure. |
 
-**Dispatchable tools:** `update_project_field`, `update_project_status`, `add_project`, `delete_project`, `create_week_item`, `update_week_item`, `delete_week_item`, `override_project_date`, `set_project_parent`. Other read tools, `set_batch_mode`, `add_update`, `undo_last_change`, and `batch_apply` itself are excluded.
+**Dispatchable tools:** `update_project_field`, `update_project_status`, `add_project`, `delete_project`, `create_week_item`, `update_week_item`, `delete_week_item`, `override_project_date`, `set_project_parent`, `create_client`, `update_client_field`, `create_pipeline_item`, `update_pipeline_item`, `delete_pipeline_item`, `create_team_member`, `update_team_member`. Each op takes the same args as its single tool and calls the same helper. Every op writes its audit row with the batch's `batchId` and `updatedBy`, and posts nothing to Slack, so `get_batch_contents` and `find_updates` with that `batchId` read the whole batch back. Other read tools, `set_batch_mode`, `add_update`, `undo_last_change`, and `batch_apply` itself are excluded.
 
 **Returns:** Always returns the structured payload `{ ok, message, data: { results } }`. Each `results[i]` carries `{ tool, ok, message?, error?, data? }`. `ok` at the top level is `true` only when every op succeeded.
 
