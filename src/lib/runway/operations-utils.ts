@@ -16,7 +16,8 @@ import {
   pipelineItems,
   teamMembers,
 } from "@/lib/db/runway-schema";
-import { eq, asc } from "drizzle-orm";
+import { and, eq, asc } from "drizzle-orm";
+import { exactTitleTwinsError } from "./week-item-twins";
 import { createHash } from "crypto";
 import { withRunwayRetry } from "@/lib/runway/retry";
 import { getCurrentBatchId } from "@/lib/runway/runway-als";
@@ -650,24 +651,30 @@ export async function getWeekItemsForWeek(weekOf: string) {
 }
 
 /**
- * Resolve a week item by fuzzy title with full disambiguation error handling.
+ * Resolve a week item by fuzzy title. Two rows with the same exact title are
+ * ambiguous; clientSlug narrows the lookup to one client first.
  */
 export async function resolveWeekItemOrFail(
   weekOf: string,
-  weekItemTitle: string
+  weekItemTitle: string,
+  clientSlug?: string
 ): Promise<
   | { ok: true; item: typeof weekItems.$inferSelect }
   | { ok: false; error: string; available?: string[] }
 > {
-  const db = getRunwayDb();
-  const items = await db.select().from(weekItems).where(eq(weekItems.weekOf, weekOf));
-  return resolveEntityOrFail({
-    items,
-    searchTerm: weekItemTitle,
-    getText: (i) => i.title,
-    entityLabel: "week item",
-    contextLabel: `for week of ${weekOf}`,
-  });
+  let where = eq(weekItems.weekOf, weekOf);
+  let contextLabel = `for week of ${weekOf}`;
+  if (clientSlug) {
+    const lookup = await getClientOrFail(clientSlug);
+    if (!lookup.ok) return lookup;
+    where = and(where, eq(weekItems.clientId, lookup.client.id))!;
+    contextLabel += ` for client '${clientSlug}'`;
+  }
+  const items = await getRunwayDb().select().from(weekItems).where(where);
+  const twins = exactTitleTwinsError(items, weekItemTitle, normalizeForMatch, contextLabel);
+  if (twins) return twins;
+  const getText = (i: typeof weekItems.$inferSelect) => i.title;
+  return resolveEntityOrFail({ items, searchTerm: weekItemTitle, getText, entityLabel: "week item", contextLabel });
 }
 
 // ── Pipeline Item Fields & Queries ─────────────────────

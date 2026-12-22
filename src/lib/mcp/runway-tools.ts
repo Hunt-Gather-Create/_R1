@@ -634,6 +634,7 @@ export function registerRunwayTools(server: McpServer) {
         ])
         .describe("Field to update"),
       newValue: z.string().describe("New value (empty string clears null-able fields)"),
+      clientSlug: z.string().optional().describe("Narrow the title lookup to one client. Needed when two clients share a title that week."),
       updatedBy: z.string().default("mcp").describe("Person making the update"),
     },
     async (params) => {
@@ -673,6 +674,7 @@ export function registerRunwayTools(server: McpServer) {
   server.tool("delete_week_item", "Remove a week item from the calendar", {
     weekOf: z.string().optional().describe("ISO Monday date"),
     weekItemTitle: z.string().optional().describe("Week item title (fuzzy match)"),
+    clientSlug: z.string().optional().describe("Narrow the title lookup to one client"),
     id: z.string().optional().describe("Direct week item ID"),
     updatedBy: z.string().default("mcp").describe("Person making the update"),
   }, async (params) => {
