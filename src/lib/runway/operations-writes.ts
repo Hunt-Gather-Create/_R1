@@ -28,6 +28,7 @@ import type {
   AuditSource,
 } from "./operations-utils";
 import { getLinkedWeekItems } from "./operations-reads-week";
+import { L1_PROJECT_CATEGORIES } from "./project-categories";
 import type {
   CascadedItemInfo,
   MutationResponse,
@@ -40,6 +41,11 @@ export interface UpdateProjectStatusParams {
   clientSlug: string;
   projectName: string;
   newStatus: string;
+  /**
+   * Category to write with the status. Omitted on completed or canceled, it
+   * follows the status; omitted otherwise, the stored category stays.
+   */
+  newCategory?: string;
   updatedBy: string;
   notes?: string;
   /**
@@ -61,7 +67,7 @@ export interface UpdateProjectStatusParams {
 export async function updateProjectStatus(
   params: UpdateProjectStatusParams
 ): Promise<MutationResponse<UpdateProjectStatusData>> {
-  const { clientSlug, projectName, newStatus, updatedBy, notes, auditObserver, source } = params;
+  const { clientSlug, projectName, newStatus, newCategory, updatedBy, notes, auditObserver, source } = params;
   const db = getRunwayDb();
 
   // Issue #4b: whitelist newStatus against the L1 enum. Closes the
@@ -75,6 +81,12 @@ export async function updateProjectStatus(
       error: `Invalid project status '${newStatus}'. Allowed: ${L1_PROJECT_STATUSES_ARR.join(", ")}.`,
     };
   }
+  if (newCategory !== undefined && !L1_PROJECT_CATEGORIES.has(newCategory)) {
+    return {
+      ok: false,
+      error: `Invalid project category '${newCategory}'. Allowed: ${[...L1_PROJECT_CATEGORIES].join(", ")}.`,
+    };
+  }
 
   const lookup = await getClientOrFail(clientSlug);
   if (!lookup.ok) return lookup;
@@ -84,14 +96,14 @@ export async function updateProjectStatus(
   if (!projectLookup.ok) return projectLookup;
   const project = projectLookup.project;
 
-  // Issue #4b: compat check against the project's CURRENT category.
-  // `updateProjectStatus` does not take a `newCategory` param — it updates
-  // status only — so the compat axis is `newStatus × project.category`.
-  // Soft-warn (blocked + active) passes through; only hard rejects block
-  // the write, matching existing soft-warn semantics in
-  // operations-writes-project.ts:175.
-  if (project.category) {
-    const compat = validateStatusCategoryCompatibility(newStatus, project.category);
+  // Terminal statuses carry their category along; otherwise the caller's
+  // newCategory or the stored one. The pair is checked as it will be stored.
+  // Soft warn, blocked plus active, passes; only hard rejects block the write.
+  const isTerminal = newStatus === "completed" || newStatus === "canceled";
+  const targetCategory = newCategory ?? (isTerminal ? newStatus : project.category);
+  const categoryChanges = targetCategory !== project.category;
+  if (targetCategory) {
+    const compat = validateStatusCategoryCompatibility(newStatus, targetCategory);
     if (!compat.ok && !compat.soft) {
       return { ok: false, error: compat.error };
     }
@@ -153,7 +165,11 @@ export async function updateProjectStatus(
   await db.transaction(async (tx) => {
     await tx
       .update(projects)
-      .set({ status: newStatus, updatedAt: new Date() })
+      .set({
+        status: newStatus,
+        ...(categoryChanges ? { category: targetCategory } : {}),
+        updatedAt: new Date(),
+      })
       .where(eq(projects.id, project.id));
 
     if (shouldCascade && cascadedStatus) {
@@ -193,6 +209,22 @@ export async function updateProjectStatus(
     summary: `${client.name} / ${project.name}: ${previousStatus} -> ${newStatus}${notes ? `. ${notes}` : ""}`,
     source: source ?? null,
   });
+
+  // Category moved with the status: its own field-change row, keyed to this write.
+  if (categoryChanges) {
+    await insertAuditRecord({
+      idempotencyKey: generateIdempotencyKey("field-change", parentAuditId, "category", targetCategory ?? "(null)"),
+      projectId: project.id,
+      clientId: client.id,
+      updatedBy,
+      updateType: "field-change",
+      previousValue: project.category,
+      newValue: targetCategory,
+      summary: `${client.name} / ${project.name}: category changed from "${project.category}" to "${targetCategory}"`,
+      metadata: JSON.stringify({ field: "category" }),
+      source: source ?? null,
+    });
+  }
 
   // v4 §8: write a cascade audit row per affected L2, linked to the parent update.
   // This gives the updates channel + undo tooling an explicit trail. Capture

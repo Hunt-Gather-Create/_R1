@@ -1151,14 +1151,7 @@ export const L1_PROJECT_STATUSES_ARR = [
 ] as const;
 export type L1ProjectStatus = (typeof L1_PROJECT_STATUSES_ARR)[number];
 const L1_PROJECT_STATUSES = new Set<string>(L1_PROJECT_STATUSES_ARR);
-const L1_PROJECT_CATEGORIES = new Set([
-  "active",
-  "awaiting-client",
-  "pipeline",
-  "on-hold",
-  "completed",
-  "canceled",
-]);
+import { L1_PROJECT_CATEGORIES } from "./project-categories";
 
 /**
  * Status × category compatibility matrix (pre-plan §"Wave 0b" 7 rules) —

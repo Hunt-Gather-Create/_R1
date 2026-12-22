@@ -549,7 +549,7 @@ describe("updateProjectStatus", () => {
   // v4 §8: cascade-generated audit rows carry triggeredByUpdateId FK.
   it("emits per-item cascade audit rows linked to parent via triggeredByUpdateId", async () => {
     mockGetClientBySlug.mockResolvedValue(client);
-    mockFindProjectByFuzzyName.mockResolvedValue(project);
+    mockFindProjectByFuzzyName.mockResolvedValue({ ...project, category: "completed" });
     mockGetLinkedWeekItems.mockResolvedValue([
       { id: "wi1", title: "CDS Review", status: null },
       { id: "wi2", title: "CDS Launch", status: "in-progress" },
@@ -583,7 +583,7 @@ describe("updateProjectStatus", () => {
 
   it("does not emit cascade audit rows when no items were cascaded", async () => {
     mockGetClientBySlug.mockResolvedValue(client);
-    mockFindProjectByFuzzyName.mockResolvedValue(project);
+    mockFindProjectByFuzzyName.mockResolvedValue({ ...project, category: "completed" });
     mockGetLinkedWeekItems.mockResolvedValue([
       { id: "wi1", title: "Done", status: "completed" },
     ]);
@@ -607,7 +607,7 @@ describe("updateProjectStatus", () => {
   describe("structured response (cascadeDetail + auditId)", () => {
     it("includes cascadeDetail with audit ids for every cascaded item", async () => {
       mockGetClientBySlug.mockResolvedValue(client);
-      mockFindProjectByFuzzyName.mockResolvedValue(project);
+      mockFindProjectByFuzzyName.mockResolvedValue({ ...project, category: "completed" });
       mockGetLinkedWeekItems.mockResolvedValue([
         { id: "wi1", title: "CDS Review", status: null },
         { id: "wi2", title: "CDS Delivery", status: "in-progress" },
@@ -710,7 +710,7 @@ describe("updateProjectStatus", () => {
       expect(mockGetClientBySlug).not.toHaveBeenCalled();
     });
 
-    it("rejects newStatus='canceled' when project.category='active' via compat check", async () => {
+    it("rejects newStatus='canceled' with an explicit newCategory='active' via compat check", async () => {
       mockGetClientBySlug.mockResolvedValue(client);
       mockFindProjectByFuzzyName.mockResolvedValue({ ...project, category: "active" });
 
@@ -718,7 +718,7 @@ describe("updateProjectStatus", () => {
       const result = await updateProjectStatus({
         clientSlug: "convergix",
         projectName: "CDS Messaging",
-        newStatus: "canceled",
+        newStatus: "canceled", newCategory: "active",
         updatedBy: "jason",
       });
 

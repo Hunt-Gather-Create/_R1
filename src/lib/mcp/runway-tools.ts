@@ -61,6 +61,7 @@ import {
 import { postMutationUpdate } from "@/lib/slack/updates-channel";
 import { generateGanttShare } from "@/lib/runway/gantt/share-orchestrator";
 import { withBatchId } from "@/lib/runway/runway-als";
+import { L1_PROJECT_CATEGORIES_ARR } from "@/lib/runway/project-categories";
 
 function textResult(data: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] };
@@ -431,6 +432,10 @@ export function registerRunwayTools(server: McpServer) {
           "canceled",
         ])
         .describe("New status value"),
+      newCategory: z
+        .enum(L1_PROJECT_CATEGORIES_ARR)
+        .optional()
+        .describe("Category to write with the status. Omit on completed or canceled and it follows the status. Pass it to reopen, e.g. in-production plus active."),
       updatedBy: z.string().default("mcp").describe("Person making the update"),
       notes: z.string().optional().describe("Additional context"),
     },
