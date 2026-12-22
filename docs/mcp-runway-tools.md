@@ -1063,13 +1063,13 @@ Deleted project 'Phase 2 discovery' from Convergix.
 | `updatedBy` | string | no | Default `mcp`. |
 | `notes` | string | no | Additional context logged on the audit row. |
 
-**Cancel, complete, reopen:** one call moves status and category together, in one transaction.
+**Cancel, complete, reopen:** one call moves status and category together. The status, the category, the status-change audit row and the category audit row commit in one transaction. Cascade audit rows for linked week items are written right after that commit.
 
 - Cancel: `newStatus: "canceled"`. The category becomes `canceled`.
 - Complete: `newStatus: "completed"`. The category becomes `completed`.
 - Reopen a canceled or completed project: pass both, for example `newStatus: "in-production", newCategory: "active"`. Without `newCategory` the reopen is refused, because the stored category would no longer match.
 
-The new status is checked against the new category as a pair, so a mismatched pair such as `canceled` with `active` is refused and nothing is written. When the category changes, a second audit row is written: `updateType: "field-change"`, metadata `{"field":"category"}`, with the old and new category. Never clear the category to null to get around the check. The batch op takes the same `newCategory`.
+The new status is checked against the new category as a pair, so a mismatched pair such as `canceled` with `active` is refused and nothing is written. When the category changes, a second audit row is written: `updateType: "field-change"`, metadata `{"field":"category"}`, with the old and new category, and `triggeredByUpdateId` set to the status-change row. One `undo_last_change` reverts both rows together. Never clear the category to null to get around the check. The batch op takes the same `newCategory`.
 
 **Returns:** JSON-wrapped `{ message, data: UpdateProjectStatusData }`. `data` = `{ clientName, projectName, previousStatus, newStatus, cascadedItems: string[], cascadeDetail: CascadedItemInfo[], auditId? }`. `cascadedItems` is the legacy title-only list; `cascadeDetail` is the v4 per-item trace.
 
@@ -1481,6 +1481,8 @@ Logged update for Convergix CDS Refresh.
 | `updatedBy` | string | no | Person who made the change to undo. Default `mcp`. |
 
 **Returns:** Plain text success message, or error text if nothing undo-able is on the stack.
+
+**Status and category pairs:** when the change to undo is an `update_project_status` that also moved the category, the status row and its linked category row revert together in one transaction, with an undo audit row for each. The restored pair is checked with the status and category rules first; if it would not be allowed, the undo is refused and nothing is written. Any other change undoes one row, as before.
 
 **Example response:**
 

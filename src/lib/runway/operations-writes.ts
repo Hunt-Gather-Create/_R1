@@ -193,38 +193,46 @@ export async function updateProjectStatus(
         }
       }
     }
-  });
 
-  // Parent audit record (single row). Use the pre-generated id so child cascade
-  // rows can reference it via triggeredByUpdateId.
-  await insertAuditRecord({
-    id: parentAuditId,
-    idempotencyKey: idemKey,
-    projectId: project.id,
-    clientId: client.id,
-    updatedBy,
-    updateType: "status-change",
-    previousValue: previousStatus,
-    newValue: newStatus,
-    summary: `${client.name} / ${project.name}: ${previousStatus} -> ${newStatus}${notes ? `. ${notes}` : ""}`,
-    source: source ?? null,
-  });
+    // Parent audit row, in the same transaction as the status and category.
+    // Its pre-generated id lets cascade rows and the category row link to it.
+    await insertAuditRecord(
+      {
+        id: parentAuditId,
+        idempotencyKey: idemKey,
+        projectId: project.id,
+        clientId: client.id,
+        updatedBy,
+        updateType: "status-change",
+        previousValue: previousStatus,
+        newValue: newStatus,
+        summary: `${client.name} / ${project.name}: ${previousStatus} -> ${newStatus}${notes ? `. ${notes}` : ""}`,
+        source: source ?? null,
+      },
+      tx,
+    );
 
-  // Category moved with the status: its own field-change row, keyed to this write.
-  if (categoryChanges) {
-    await insertAuditRecord({
-      idempotencyKey: generateIdempotencyKey("field-change", parentAuditId, "category", targetCategory ?? "(null)"),
-      projectId: project.id,
-      clientId: client.id,
-      updatedBy,
-      updateType: "field-change",
-      previousValue: project.category,
-      newValue: targetCategory,
-      summary: `${client.name} / ${project.name}: category changed from "${project.category}" to "${targetCategory}"`,
-      metadata: JSON.stringify({ field: "category" }),
-      source: source ?? null,
-    });
-  }
+    // Category moved with the status: its own field-change row, linked to the
+    // status row so one undo reverts both.
+    if (categoryChanges) {
+      await insertAuditRecord(
+        {
+          idempotencyKey: generateIdempotencyKey("field-change", parentAuditId, "category", targetCategory ?? "(null)"),
+          projectId: project.id,
+          clientId: client.id,
+          updatedBy,
+          updateType: "field-change",
+          previousValue: project.category,
+          newValue: targetCategory,
+          summary: `${client.name} / ${project.name}: category changed from "${project.category}" to "${targetCategory}"`,
+          metadata: JSON.stringify({ field: "category" }),
+          triggeredByUpdateId: parentAuditId,
+          source: source ?? null,
+        },
+        tx,
+      );
+    }
+  });
 
   // v4 §8: write a cascade audit row per affected L2, linked to the parent update.
   // This gives the updates channel + undo tooling an explicit trail. Capture
