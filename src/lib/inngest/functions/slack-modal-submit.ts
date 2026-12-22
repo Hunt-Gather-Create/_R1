@@ -728,6 +728,7 @@ async function writeUpdateWeekItem(
     id: string;
     title: string;
     weekOf: string;
+    clientId: string | null;
     startDate: string | null;
     endDate: string | null;
   }>;
@@ -753,16 +754,12 @@ async function writeUpdateWeekItem(
     "blockedBy",
   ]);
 
-  // updateWeekItemField enforces a per-field startDate <= endDate guard by
-  // reading the row's CURRENT other side. When BOTH dates change in one
-  // submission (typical of a Single->Range toggle), naive iteration order
-  // can fail the guard on intermediate state even though validate-submission
-  // already proved the final state is consistent. Write the side that's
-  // compatible with the row's current other side first - that keeps the row
-  // valid through the intermediate, then the second write completes the
-  // transition.
+  // updateWeekItemField checks startDate <= endDate against the row's CURRENT
+  // other side, so when both dates change, write the side compatible with the
+  // current other side first; the row stays valid through the intermediate.
   const orderedFields = orderFieldsForDateGuard(changedFields, row, normalized);
-
+  // The row's own client, so a same-titled row in another client is no twin.
+  const clientSlug = (await clientIdToSlug(row.clientId)) ?? undefined;
   for (const field of orderedFields) {
     if (!ALLOW.has(field)) continue;
     const newValue = normalized[field];
@@ -771,6 +768,7 @@ async function writeUpdateWeekItem(
     const result = await updateWeekItemField({
       weekOf: row.weekOf,
       weekItemTitle: row.title,
+      clientSlug,
       field,
       newValue: value,
       updatedBy,
