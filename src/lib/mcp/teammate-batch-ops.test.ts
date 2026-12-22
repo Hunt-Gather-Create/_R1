@@ -202,4 +202,14 @@ describe("new batch_apply dispatch entries", () => {
     );
     expect(postMutationUpdate).not.toHaveBeenCalled();
   });
+
+  it("create_team_member in a batch tags its audit row with source mcp, like the single tool", async () => {
+    const out = await batch("teammate-source", [{ tool: "create_team_member", args: { name: "Pat" } }]);
+    expect(out.ok, JSON.stringify(out)).toBe(true);
+    const rows = (await getAuditRecords(testDb, { updateType: "new-team-member" })).filter(
+      (r) => r.batchId === "teammate-source",
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].source).toBe("mcp");
+  });
 });
