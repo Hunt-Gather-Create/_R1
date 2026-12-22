@@ -119,6 +119,7 @@ describe("createRunwayMcpServer", () => {
       "update_pipeline_item",
       "delete_pipeline_item",
       // Mutation tools — client
+      "create_client",
       "update_client_field",
       // Mutation tools — team
       "create_team_member",

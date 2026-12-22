@@ -26,6 +26,8 @@ import type { MutationResponse } from "./mutation-response";
 
 // ── Create Client ───────────────────────────────────────
 
+export const CLIENT_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
 export interface CreateClientParams {
   name: string;
   slug: string;
@@ -53,6 +55,14 @@ export async function createClient(
     updatedBy,
   } = params;
   const db = getRunwayDb();
+
+  // Slugs go in URLs and lookups: lowercase letters, digits, single hyphens.
+  if (!CLIENT_SLUG_PATTERN.test(slug)) {
+    return {
+      ok: false,
+      error: `Invalid client slug '${slug}'. Use lowercase letters, digits and single hyphens, e.g. 'acme-co'.`,
+    };
+  }
 
   // Check for existing client with same slug
   const existing = await getClientBySlug(slug);
