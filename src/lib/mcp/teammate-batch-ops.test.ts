@@ -178,6 +178,8 @@ describe("new batch_apply dispatch entries", () => {
       expect(out.ok).toBe(false);
       expect(out.data.results).toHaveLength(1);
       expect(out.data.results[0].ok).toBe(false);
+      // The helper rejected it; an unknown-tool refusal would not count.
+      expect(out.data.results[0].error).not.toMatch(/Unknown tool/);
       expect(await sql(`SELECT contract_term FROM clients WHERE slug = 'lppc'`)).toEqual([
         expect.objectContaining({ contract_term: null }),
       ]);
