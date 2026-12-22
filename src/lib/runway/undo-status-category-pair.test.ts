@@ -40,14 +40,14 @@ afterEach(() => {
 
 const USER = "tester";
 
-async function setStatus(newStatus: string, newCategory?: string) {
+async function setStatus(newStatus: string, newCategory?: string, by = USER) {
   const { updateProjectStatus } = await import("./operations");
   const r = await updateProjectStatus({
     clientSlug: "convergix",
     projectName: "CDS Messaging",
     newStatus,
     newCategory,
-    updatedBy: USER,
+    updatedBy: by,
   });
   expect(r.ok, JSON.stringify(r)).toBe(true);
 }
@@ -164,5 +164,53 @@ describe("undo of a one-call status and category write", () => {
     expect(row?.owner).toBe("Kathy");
     expect(row?.status).toBe("in-production");
     expect(await getAuditRecords(testDb, { updateType: "undo" })).toHaveLength(1);
+  });
+});
+
+// Push another writer's rows a few seconds later, so "newer" never rests on
+// a same-second id tiebreak.
+async function laterRowsFor(by: string) {
+  await libsqlClient.execute({
+    sql: `UPDATE updates SET created_at = created_at + 10 WHERE updated_by = ?`,
+    args: [by],
+  });
+}
+
+describe("undo of a status and category pair refuses when another writer moved on", () => {
+  it("refuses when another writer later changed the category, and leaves the project as it is", async () => {
+    // Category can only change alone on a non-terminal status, so the pair here is one.
+    await setStatus("awaiting-client", "awaiting-client");
+    const { updateProjectField } = await import("./operations");
+    const w = await updateProjectField({
+      clientSlug: "convergix",
+      projectName: "CDS Messaging",
+      field: "category",
+      newValue: "active",
+      updatedBy: "other",
+    });
+    expect(w.ok, JSON.stringify(w)).toBe(true);
+    await laterRowsFor("other");
+    const before = await countAuditRecords(testDb);
+    const r = await undo();
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/modified since/);
+    const row = await getProject(testDb, "pj-cds");
+    expect(row?.status).toBe("awaiting-client");
+    expect(row?.category).toBe("active");
+    expect(await countAuditRecords(testDb)).toBe(before);
+  });
+
+  it("refuses when another writer later changed the status, and leaves the project as it is", async () => {
+    await setStatus("canceled");
+    await setStatus("awaiting-client", "active", "other");
+    await laterRowsFor("other");
+    const before = await countAuditRecords(testDb);
+    const r = await undo();
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/modified since/);
+    const row = await getProject(testDb, "pj-cds");
+    expect(row?.status).toBe("awaiting-client");
+    expect(row?.category).toBe("active");
+    expect(await countAuditRecords(testDb)).toBe(before);
   });
 });
